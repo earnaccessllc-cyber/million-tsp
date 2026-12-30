@@ -8,8 +8,8 @@ export default function YTDBadge({ percent, label, size = 'lg', baselineDate, ba
   const isLarge = size === 'lg';
 
   const tooltipText = baselineDate
-    ? `Calculated as (Current Balance − Jan 1 Balance) ÷ Jan 1 Balance. Baseline: ${baselineDate}${baselineSource ? ` (${baselineSource})` : ''}.`
-    : 'YTD = (Current − Opening) ÷ Opening. Opening balance auto-fetched from TSP.gov historical data.';
+    ? `Investment gain only (balance change minus this year's contributions, match and loan repayments) ÷ average invested balance — the way tsp.gov computes it. Baseline: ${baselineDate}${baselineSource ? ` (${baselineSource})` : ''}.`
+    : 'YTD = investment gain ÷ (opening + half of this year\'s contributions), matching tsp.gov\'s personal rate of return.';
 
   return (
     <span className="relative inline-flex items-center">

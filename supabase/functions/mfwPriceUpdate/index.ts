@@ -46,7 +46,7 @@ function nthSundayOfMonth(year, month, n) {
 
 async function fetchYahooQuote(ticker) {
   const symbol = String(ticker).trim().toUpperCase();
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1y`;
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1y&events=div%2CcapitalGain`;
   const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
   if (!res.ok) throw new Error(`Ticker not found: ${symbol}`);
 
@@ -88,8 +88,34 @@ async function fetchYahooQuote(ticker) {
   const jan1Ms = new Date(new Date().getFullYear(), 0, 1).getTime();
   const jan1Close = findCloseBefore(jan1Ms) ?? pairs[0]?.c ?? null;
 
+  // Distributions (dividends + capital gains) with the close on their ex-date,
+  // so the caller can reinvest them into shares. TSP reinvests MFW
+  // distributions automatically; without this the NAV drop on the ex-date
+  // reads as a loss and the balance falls behind tsp.gov — most visibly in
+  // December, when funds pay their year-end capital gains.
+  const closeOn = (ms) => findCloseBefore(ms);
+  const distributions = [];
+  for (const kind of ['dividends', 'capitalGains']) {
+    const evs = result?.events?.[kind] || {};
+    for (const ev of Object.values(evs)) {
+      const ms = (ev?.date || 0) * 1000;
+      const amount = Number(ev?.amount) || 0;
+      const nav = closeOn(ms);
+      if (ms && amount > 0 && nav > 0) {
+        distributions.push({
+          date: new Date(ms).toISOString().split('T')[0],
+          kind,
+          amount,
+          nav,
+        });
+      }
+    }
+  }
+  distributions.sort((a, b) => a.date.localeCompare(b.date));
+
   return {
     price,
+    distributions,
     daily_change_percent: pctChange(prevClose),
     week_change_percent: pctChange(weekAgoClose),
     month_change_percent: pctChange(monthAgoClose),
@@ -140,9 +166,24 @@ Deno.serve(async (req) => {
           }
           try {
             const quote = await fetchYahooQuote(h.ticker);
-            const shares = parseFloat(h.shares);
+            let shares = parseFloat(h.shares);
+            // Reinvest any distribution whose ex-date falls after the share
+            // count was last set. Idempotent: each one is recorded by key and
+            // the cutoff only ever moves forward, so a re-run adds nothing.
+            // Shares the user enters by hand set shares_as_of, which makes
+            // every earlier distribution count as already reflected.
+            const applied = new Set(Array.isArray(h.applied_distributions) ? h.applied_distributions : []);
+            const cutoff = h.shares_as_of || h.last_updated || today;
+            for (const d of quote.distributions || []) {
+              const key = `${d.date}:${d.kind}`;
+              if (d.date <= cutoff || d.date > today || applied.has(key)) continue;
+              shares += (shares * d.amount) / d.nav;
+              applied.add(key);
+            }
             updatedHoldings.push({
               ...h,
+              shares,
+              applied_distributions: [...applied].slice(-40),
               last_price: quote.price,
               dollar_value: shares * quote.price,
               last_updated: today,
