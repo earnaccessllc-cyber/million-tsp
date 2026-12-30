@@ -131,7 +131,14 @@ export default function BalanceHero({ totalBalance, dailyChange, dailyChangePerc
   const ytd = calcYTD(profile);
   const contributionsYTD = ytd.tradYTD + ytd.rothYTD + ytd.matchYTD + ytd.auto1YTD + ytd.loanYTD;
   const investmentGainYTD = displayBalance - opening - contributionsYTD;
-  const accountYTD = opening > 0 ? (investmentGainYTD / opening) * 100 : null;
+  // Divide by the AVERAGE money invested, not the Jan 1 balance (modified
+  // Dietz). Money added during the year was only invested for part of it, so
+  // counting it at half weight is how tsp.gov's personal rate of return comes
+  // out; dividing by the opening balance alone overstated or understated YTD
+  // depending on how much was contributed.
+  const accountYTD = opening > 0
+    ? (investmentGainYTD / (opening + contributionsYTD / 2)) * 100
+    : null;
 
   const openingExclLoan = profile?.opening_balance_excl_loan;
   // Derived from the real loans array, not the legacy standalone loan_repayments
@@ -139,7 +146,7 @@ export default function BalanceHero({ totalBalance, dailyChange, dailyChangePerc
   const hasLoan = !!((Array.isArray(profile?.loans) && profile.loans.length > 0) && openingExclLoan);
   const investmentGainExclLoan = displayBalance - openingExclLoan - contributionsYTD;
   const accountYTDExclLoan = hasLoan && openingExclLoan > 0
-    ? (investmentGainExclLoan / openingExclLoan) * 100
+    ? (investmentGainExclLoan / (openingExclLoan + contributionsYTD / 2)) * 100
     : null;
 
   return (

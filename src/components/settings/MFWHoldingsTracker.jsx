@@ -130,6 +130,7 @@ export default function MFWHoldingsTracker({ profile, onSaved }) {
             shares: price > 0 ? dollarValue / price : (parseFloat(h.shares) || 0),
             last_price: price,
             last_updated: h.last_updated || today,
+            shares_as_of: today,
             ...changeFields,
           };
         }
@@ -141,6 +142,9 @@ export default function MFWHoldingsTracker({ profile, onSaved }) {
           dollar_value: price * shares,
           last_price: price,
           last_updated: h.last_updated || today,
+          // Shares typed from tsp.gov already include every distribution so
+          // far; mfwPriceUpdate reinvests only ones after this date.
+          shares_as_of: today,
           ...changeFields,
         };
       });
