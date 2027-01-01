@@ -8,6 +8,10 @@ export default function YTDActivity({ profile, totalBalance }) {
   const [expanded, setExpanded] = React.useState(false);
 
   const opening = profile?.opening_balance || 0;
+  // Last year's opening balance until the Jan 1 rollover runs: hide rather
+  // than show a year of growth as this year's.
+  const openingYear = Number(profile?.opening_balance_year) || null;
+  const openingIsStale = openingYear != null && openingYear < new Date().getFullYear();
   const ytd = calcYTD(profile);
 
   // If contributions settings are not configured, fall back to legacy stored values
@@ -37,6 +41,7 @@ export default function YTDActivity({ profile, totalBalance }) {
     agencyType = effectiveAgencyType;
   }
 
+  if (openingIsStale) return null;
   const gainLoss = totalBalance - opening - tradYTD - rothYTD - matchYTD - auto1YTD - loanYTD;
   const isCSRS = agencyType === 'csrs';
   const isStandardFERS = agencyType === 'standard_fers';

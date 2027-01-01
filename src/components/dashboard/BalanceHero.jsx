@@ -119,7 +119,13 @@ export default function BalanceHero({ totalBalance, dailyChange, dailyChangePerc
     return activeFunds.reduce((s, f) => s + f.return_percent * (f.balance / totalFundBal), 0);
   })();
 
-  const opening = profile?.opening_balance || openingBalance || 0;
+  // An opening balance from a previous year would compare this year's balance
+  // against last January while the contribution count restarts at zero —
+  // reporting all of last year's growth as this year's. Treat it as unknown
+  // until the year-end rollover (roll_opening_balances) sets the new one.
+  const openingYear = Number(profile?.opening_balance_year) || null;
+  const openingIsStale = openingYear != null && openingYear < new Date().getFullYear();
+  const opening = openingIsStale ? 0 : (profile?.opening_balance || openingBalance || 0);
   const displayBalance = parseFloat(String(inputVal).replace(/,/g, '')) || totalBalance || 0;
 
   // TSP.gov's own YTD % is investment performance only — it excludes new money
@@ -145,7 +151,7 @@ export default function BalanceHero({ totalBalance, dailyChange, dailyChangePerc
   // field — that one isn't kept in sync and can drift from actual loan edits.
   const hasLoan = !!((Array.isArray(profile?.loans) && profile.loans.length > 0) && openingExclLoan);
   const investmentGainExclLoan = displayBalance - openingExclLoan - contributionsYTD;
-  const accountYTDExclLoan = hasLoan && openingExclLoan > 0
+  const accountYTDExclLoan = !openingIsStale && hasLoan && openingExclLoan > 0
     ? (investmentGainExclLoan / (openingExclLoan + contributionsYTD / 2)) * 100
     : null;
 

@@ -149,6 +149,7 @@ export default function AccountSetupForm() {
         entry_method: 'percent',
         total_balance_manual: totalManual,
         opening_balance: openBal,
+        opening_balance_year: new Date().getFullYear(),
         balance_last_confirmed: today,
         balance_install_date: today,
         has_mfw: hasMFW,
