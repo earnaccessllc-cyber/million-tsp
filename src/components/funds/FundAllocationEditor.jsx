@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { base44 } from '@/api/base44Client';
 import { ALL_FUNDS } from '@/lib/tspFunds';
 import { Input } from '@/components/ui/input';
@@ -9,6 +9,7 @@ import { localDateString } from '@/lib/balanceUpdatedAt';
 import { useProfile } from '@/context/ProfileContext';
 import { fetchLivePricesSheet } from '@/functions/fetchLivePricesSheet';
 import { useQueryClient } from '@tanstack/react-query';
+import { planAllocationSave } from '@/lib/interfundTransfer';
 
 const FUND_COLORS = {
   'G Fund': '#22c55e', 'F Fund': '#eab308', 'C Fund': '#06b6d4',
@@ -42,6 +43,8 @@ export default function FundAllocationEditor({ profileId, funds, onSaved }) {
     const tot = activeProfile?.total_balance_manual || 0;
     return bal > 0 && tot > 0 ? ((bal / tot) * 100).toFixed(1) : '';
   });
+
+  const initialMfwPercent = useRef(mfwPercentInput);
 
   const [allocations, setAllocations] = useState(() =>
     ALL_FUNDS.map(f => {
@@ -118,22 +121,6 @@ export default function FundAllocationEditor({ profileId, funds, onSaved }) {
   };
 
   const handleSave = async () => {
-    const selectedPct = allocations
-      .filter(a => a.is_selected)
-      .reduce((s, a) => s + (parseFloat(a.allocation_percent) || 0), 0);
-    if (moveExisting && Math.abs(selectedPct - 100) > 0.05) {
-      toast({ title: 'Percentages must total 100%', description: `Your selected funds add up to ${selectedPct.toFixed(1)}%. Moving your balance needs exactly 100% across the TSP funds.`, variant: 'destructive' });
-      return;
-    }
-    if (!moveExisting) {
-      // Unchecking a fund that still holds money would drop that money from
-      // the account total. Only an interfund transfer can move it elsewhere.
-      const stranded = allocations.filter(a => !a.is_selected && (parseFloat(a.dollar_balance) || 0) > 0.01);
-      if (stranded.length > 0) {
-        toast({ title: 'That fund still holds money', description: `${stranded.map(a => a.fund_name).join(', ')} has a balance. Turn on "Move my current balance" to transfer it into your other funds.`, variant: 'destructive' });
-        return;
-      }
-    }
     setSaving(true);
     setVerifyMsg('');
 
@@ -149,10 +136,41 @@ export default function FundAllocationEditor({ profileId, funds, onSaved }) {
       });
     });
 
+    // Step 1: Fetch current closing prices from Google Sheet
+    let livePrices = {};
+    try {
+      const res = await fetchLivePricesSheet({});
+      const sheetFunds = res.data?.funds || [];
+      for (const f of sheetFunds) {
+        livePrices[f.fund_name] = f;
+      }
+    } catch (e) {
+      // If sheet fetch fails, fall back to stored prices
+    }
+
+    const priceFor = (a) => {
+      const entry = livePrices[FUND_NAME_TO_SHEET[a.fund_name]];
+      return parseFloat(entry?.share_price) || 0;
+    };
+    const plan = planAllocationSave(allocations, priceFor, moveExisting);
+    if (plan.error) {
+      queryClient.setQueryData(fundKey, prevFunds);
+      setSaving(false);
+      toast({ title: moveExisting ? "Balance not moved" : "Allocations not saved", description: plan.error, variant: 'destructive' });
+      return;
+    }
+
     const totalManual = activeProfile?.total_balance_manual || 0;
     const oldMfwBal = activeProfile?.has_mfw ? (activeProfile?.mfw_balance || 0) : 0;
     const mfwActiveNow = activeProfile?.has_mfw && (oldMfwBal > 0 || parseFloat(mfwPercentInput) > 0);
-    const newMfwBal = mfwActiveNow ? Math.max(0, ((parseFloat(mfwPercentInput) || 0) / 100) * totalManual) : 0;
+    // The MFW box starts as a ROUNDED percent of the total (e.g. 12.0%), so
+    // rebuilding the MFW balance from it on every save shaved the holdings by
+    // the rounding each time. Only resize the window when the user actually
+    // changed that box; otherwise keep the real balance untouched.
+    const mfwEdited = mfwPercentInput !== initialMfwPercent.current;
+    const newMfwBal = !mfwActiveNow
+      ? 0
+      : (mfwEdited ? Math.max(0, ((parseFloat(mfwPercentInput) || 0) / 100) * totalManual) : oldMfwBal);
 
     // If the MFW percent was changed here, scale the underlying holdings (from Settings →
     // MFW Holdings) proportionally so their dollar totals stay consistent with this percent.
@@ -177,85 +195,17 @@ export default function FundAllocationEditor({ profileId, funds, onSaved }) {
     // No non-MFW subtotal is needed here any more: the total is derived from
     // the funds rather than the funds being derived from the total.
 
-    // Step 1: Fetch current closing prices from Google Sheet
-    let livePrices = {};
-    try {
-      const res = await fetchLivePricesSheet({});
-      const sheetFunds = res.data?.funds || [];
-      for (const f of sheetFunds) {
-        livePrices[f.fund_name] = f;
-      }
-    } catch (e) {
-      // If sheet fetch fails, fall back to stored prices
-    }
-
-    // For an interfund transfer: the whole TSP-funds balance valued at today's
-    // closing prices, which is then split by the new percentages.
-    const closingPriceFor = (a) => {
-      const sheetEntry = livePrices[FUND_NAME_TO_SHEET[a.fund_name]];
-      return parseFloat(sheetEntry?.share_price ?? a.share_price) || 0;
-    };
-    const unitsFor = (a) => {
-      const p = parseFloat(a.share_price) || 0;
-      return p > 0 ? (parseFloat(a.dollar_balance) || 0) / p : 0;
-    };
-    const transferPool = allocations.reduce((sum, a) => {
-      const u = unitsFor(a);
-      return sum + (u > 0 ? u * closingPriceFor(a) : (parseFloat(a.dollar_balance) || 0));
-    }, 0);
-
     let verifiedTotal = 0;
     // Local date, not UTC: toISOString() rolls over during the evening for US
     // users and would stamp these prices with tomorrow's market day.
     const today = localDateString();
 
     for (const a of allocations) {
-      // Get closing price from sheet or fallback to stored
-      const sheetKey = FUND_NAME_TO_SHEET[a.fund_name];
-      const sheetEntry = livePrices[sheetKey];
-      const closingPrice = sheetEntry?.share_price ?? a.share_price ?? 0;
-
-      // The units this fund actually holds, recovered from the balance/price
-      // pair every writer of this table maintains (balance === shares x
-      // share_price). This is the holding; the dollar figure is just a valuation.
-      const storedPrice = parseFloat(a.share_price) || 0;
-      const storedBalance = parseFloat(a.dollar_balance) || 0;
-      const units = storedPrice > 0 ? storedBalance / storedPrice : 0;
-
-      const typedDollars = String(a.dollar_value ?? '').trim();
-      const hasExplicitDollars = a.entry_mode === 'dollar' && typedDollars !== '';
-
-      let computedBalance = 0;
-      let computedShares = a.shares || 0;
-
-      if (!a.is_selected) {
-        computedBalance = 0;
-        computedShares = 0;
-      } else if (moveExisting) {
-        // Interfund transfer: this fund now holds its share of the pool, in
-        // units bought at today's closing price. From here the nightly job
-        // tracks these units like any other holding.
-        computedBalance = transferPool * ((parseFloat(a.allocation_percent) || 0) / 100);
-        computedShares = closingPrice > 0 ? computedBalance / closingPrice : 0;
-        verifiedTotal += computedBalance;
-      } else if (hasExplicitDollars) {
-        // The user typed this fund's dollar balance outright — that's a direct
-        // statement of the holding, so take it and re-derive units from it.
-        computedBalance = parseFloat(typedDollars) || 0;
-        computedShares = closingPrice > 0 ? computedBalance / closingPrice : computedShares;
-        verifiedTotal += computedBalance;
-      } else {
-        // Percent entry says where NEW contributions go — it must never
-        // redistribute money already invested. Setting balance to
-        // allocation% x total did exactly that: it silently rewrote every
-        // fund's holding to match the stated percentages, discarding the real
-        // drift between funds that comes from their differing performance.
-        // Re-value the existing units at the new closing price instead, which
-        // is what the nightly job does and what a real TSP account does.
-        computedBalance = units > 0 ? units * closingPrice : storedBalance;
-        computedShares = units > 0 ? units : (a.shares || 0);
-        verifiedTotal += computedBalance;
-      }
+      const row = plan.rows.find(r => r.fund_name === a.fund_name);
+      const computedBalance = row.balance;
+      const computedShares = row.shares;
+      const closingPrice = row.share_price;
+      verifiedTotal += computedBalance;
 
       const payload = {
         profile_id: profileId,
@@ -306,6 +256,7 @@ export default function FundAllocationEditor({ profileId, funds, onSaved }) {
         : 'Holdings re-valued at closing prices. Percentages apply to future contributions.',
     });
     setMoveExisting(false);
+    initialMfwPercent.current = mfwPercentInput;
     onSaved?.();
   };
 
