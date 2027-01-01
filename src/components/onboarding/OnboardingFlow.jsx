@@ -76,6 +76,7 @@ export default function OnboardingFlow() {
         entry_method: 'percent',
         total_balance_manual: totalManual || 0,
         opening_balance: openBal || 0,
+        opening_balance_year: new Date().getFullYear(),
         balance_last_confirmed: today,
         balance_install_date: today,
         has_mfw: form.has_mfw,

@@ -42,7 +42,7 @@ export default function OpeningBalanceSettings() {
     setSaving(true);
     const updates = { employment_type: employmentType };
     const bal = parseFloat(openingBal) || 0;
-    if (openingBal !== '') updates.opening_balance = bal;
+    if (openingBal !== '') { updates.opening_balance = bal; updates.opening_balance_year = new Date().getFullYear(); }
     await base44.entities.TSPProfile.update(activeProfile.id, updates);
 
     // Upsert into OpeningBalanceHistory
