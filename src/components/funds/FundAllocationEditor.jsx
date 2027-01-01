@@ -30,6 +30,10 @@ export default function FundAllocationEditor({ profileId, funds, onSaved }) {
   const queryClient = useQueryClient();
   const [saving, setSaving] = useState(false);
   const [verifyMsg, setVerifyMsg] = useState('');
+  // Interfund transfer: also move the money already invested so each selected
+  // fund holds its percentage of the TSP-funds balance (what an IFT on tsp.gov
+  // does). Off = the percentages only steer future contributions.
+  const [moveExisting, setMoveExisting] = useState(false);
 
   // Editable MFW percent — initialized from the current MFW balance vs. total balance,
   // but the user can type a new percent here to resize their MFW allocation.
@@ -114,6 +118,22 @@ export default function FundAllocationEditor({ profileId, funds, onSaved }) {
   };
 
   const handleSave = async () => {
+    const selectedPct = allocations
+      .filter(a => a.is_selected)
+      .reduce((s, a) => s + (parseFloat(a.allocation_percent) || 0), 0);
+    if (moveExisting && Math.abs(selectedPct - 100) > 0.05) {
+      toast({ title: 'Percentages must total 100%', description: `Your selected funds add up to ${selectedPct.toFixed(1)}%. Moving your balance needs exactly 100% across the TSP funds.`, variant: 'destructive' });
+      return;
+    }
+    if (!moveExisting) {
+      // Unchecking a fund that still holds money would drop that money from
+      // the account total. Only an interfund transfer can move it elsewhere.
+      const stranded = allocations.filter(a => !a.is_selected && (parseFloat(a.dollar_balance) || 0) > 0.01);
+      if (stranded.length > 0) {
+        toast({ title: 'That fund still holds money', description: `${stranded.map(a => a.fund_name).join(', ')} has a balance. Turn on "Move my current balance" to transfer it into your other funds.`, variant: 'destructive' });
+        return;
+      }
+    }
     setSaving(true);
     setVerifyMsg('');
 
@@ -169,6 +189,21 @@ export default function FundAllocationEditor({ profileId, funds, onSaved }) {
       // If sheet fetch fails, fall back to stored prices
     }
 
+    // For an interfund transfer: the whole TSP-funds balance valued at today's
+    // closing prices, which is then split by the new percentages.
+    const closingPriceFor = (a) => {
+      const sheetEntry = livePrices[FUND_NAME_TO_SHEET[a.fund_name]];
+      return parseFloat(sheetEntry?.share_price ?? a.share_price) || 0;
+    };
+    const unitsFor = (a) => {
+      const p = parseFloat(a.share_price) || 0;
+      return p > 0 ? (parseFloat(a.dollar_balance) || 0) / p : 0;
+    };
+    const transferPool = allocations.reduce((sum, a) => {
+      const u = unitsFor(a);
+      return sum + (u > 0 ? u * closingPriceFor(a) : (parseFloat(a.dollar_balance) || 0));
+    }, 0);
+
     let verifiedTotal = 0;
     // Local date, not UTC: toISOString() rolls over during the evening for US
     // users and would stamp these prices with tomorrow's market day.
@@ -196,6 +231,13 @@ export default function FundAllocationEditor({ profileId, funds, onSaved }) {
       if (!a.is_selected) {
         computedBalance = 0;
         computedShares = 0;
+      } else if (moveExisting) {
+        // Interfund transfer: this fund now holds its share of the pool, in
+        // units bought at today's closing price. From here the nightly job
+        // tracks these units like any other holding.
+        computedBalance = transferPool * ((parseFloat(a.allocation_percent) || 0) / 100);
+        computedShares = closingPrice > 0 ? computedBalance / closingPrice : 0;
+        verifiedTotal += computedBalance;
       } else if (hasExplicitDollars) {
         // The user typed this fund's dollar balance outright — that's a direct
         // statement of the holding, so take it and re-derive units from it.
@@ -257,7 +299,13 @@ export default function FundAllocationEditor({ profileId, funds, onSaved }) {
         : `✅ Balance re-valued at today's closing prices: $${grandTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
     }
 
-    toast({ title: 'Fund allocations saved', description: 'Holdings re-valued at closing prices. Percentages apply to future contributions.' });
+    toast({
+      title: moveExisting ? 'Balance moved to new allocation' : 'Fund allocations saved',
+      description: moveExisting
+        ? 'Your current balance now follows these percentages, and future contributions will too.'
+        : 'Holdings re-valued at closing prices. Percentages apply to future contributions.',
+    });
+    setMoveExisting(false);
     onSaved?.();
   };
 
@@ -333,6 +381,22 @@ export default function FundAllocationEditor({ profileId, funds, onSaved }) {
       )}
 
       <div className="p-3 border-t border-border space-y-2">
+        <label className="flex items-start gap-2 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={moveExisting}
+            onChange={e => setMoveExisting(e.target.checked)}
+            className="mt-0.5 accent-primary"
+          />
+          <span className="text-[11px] leading-snug">
+            <span className="font-semibold">Move my current balance too</span>
+            <span className="block text-muted-foreground">
+              {moveExisting
+                ? 'Interfund transfer: your existing TSP-fund money is re-split to these percentages (must total 100%) at today\'s closing prices. Mutual Fund Window is not touched.'
+                : 'Off: percentages only change where future contributions go. Turn on when you did an interfund transfer on tsp.gov.'}
+            </span>
+          </span>
+        </label>
         {verifyMsg && (
           <div className="flex items-center gap-1.5 text-[10px] text-gain bg-gain/10 rounded-lg px-3 py-2">
             <CheckCircle className="w-3 h-3 flex-shrink-0" />
@@ -341,7 +405,7 @@ export default function FundAllocationEditor({ profileId, funds, onSaved }) {
         )}
         <Button onClick={handleSave} disabled={saving} size="sm" className="w-full">
           <Save className="w-3.5 h-3.5 mr-1.5" />
-          {saving ? 'Calculating shares…' : 'Save Allocations & Calculate Shares'}
+          {saving ? 'Calculating shares…' : (moveExisting ? 'Move Balance & Save Allocation' : 'Save Allocations & Calculate Shares')}
         </Button>
       </div>
     </div>
